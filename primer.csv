@@ -1,0 +1,3 @@
+order,question,A,B,C,D,correct_answer,answer_source,needs_review
+1,Сколько будет $15 \cdot 4$?,45,60,19,54,B,teacher,false
+2,Сколько будет $81:9$?,9,8,7,6,A,teacher,true

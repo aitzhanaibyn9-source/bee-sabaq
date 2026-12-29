@@ -1,0 +1,4 @@
+@import "tailwindcss";
+body { background: #f6f7f9; color: #1e2430; }
+.btn { background: #f2b01e; color: #1e2430; font-weight: 600; padding: .6rem 1rem; border-radius: .5rem; cursor: pointer; }
+.btn:disabled { opacity: .5; }
