@@ -6,7 +6,16 @@ import Exam from './Exam'
 import Teacher from './Teacher'
 import Parent from './Parent'
 
+function normalizePhoneToEmail(raw: string) {
+  let digits = raw.replace(/\D/g, '')
+  if (digits.length === 11 && digits.startsWith('8')) {
+    digits = '7' + digits.slice(1)
+  }
+  return digits ? `${digits}@phone.bee-sabaq.local` : ''
+}
+
 function Login() {
+  const [mode, setMode] = useState<'email' | 'phone'>('email')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -14,13 +23,27 @@ function Login() {
     e.preventDefault()
     setError('')
     setLoading(true)
+
     const f = new FormData(e.currentTarget)
-    const { error } = await supabase.auth.signInWithPassword({
-      email: String(f.get('email')),
-      password: String(f.get('password')),
-    })
+    const rawLogin = String(f.get('login') ?? '').trim()
+    const password = String(f.get('password') ?? '')
+
+    const email = mode === 'phone' ? normalizePhoneToEmail(rawLogin) : rawLogin
+    if (!email || (mode === 'phone' && email.split('@')[0].length < 10)) {
+      setLoading(false)
+      setError('Введите корректный номер телефона (например, +7 701 123 45 67).')
+      return
+    }
+
+    const { error } = await supabase.auth.signInWithPassword({ email, password })
     setLoading(false)
-    if (error) setError('Не удалось войти. Проверьте почту и пароль.')
+    if (error) {
+      setError(
+        mode === 'phone'
+          ? 'Не удалось войти. Проверьте номер телефона и пароль.'
+          : 'Не удалось войти. Проверьте почту и пароль.',
+      )
+    }
   }
 
   return (
@@ -36,15 +59,47 @@ function Login() {
           </div>
         </div>
 
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('email')
+              setError('')
+            }}
+            className={`rounded-lg py-1.5 text-xs font-bold transition ${
+              mode === 'email'
+                ? 'bg-white text-slate-950 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            Почта
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('phone')
+              setError('')
+            }}
+            className={`rounded-lg py-1.5 text-xs font-bold transition ${
+              mode === 'phone'
+                ? 'bg-white text-slate-950 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            Телефон
+          </button>
+        </div>
+
         <form onSubmit={submit} className="flex flex-col gap-3.5">
           <label className="space-y-1 text-xs font-semibold text-slate-600">
-            <span>Почта</span>
+            <span>{mode === 'phone' ? 'Номер телефона' : 'Почта'}</span>
             <input
-              name="email"
-              type="email"
+              key={mode}
+              name="login"
+              type={mode === 'phone' ? 'tel' : 'email'}
               required
-              autoComplete="email"
-              placeholder="name@example.com"
+              autoComplete={mode === 'phone' ? 'tel' : 'email'}
+              placeholder={mode === 'phone' ? '+7 701 123 45 67' : 'name@example.com'}
               className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/30"
             />
           </label>
@@ -91,7 +146,11 @@ function toDayKey(dateInput?: string | null) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-function StudentActivityCard({ attempts }: { attempts: { score: number | null; total: number | null; submitted_at: string | null }[] }) {
+function StudentActivityCard({
+  attempts,
+}: {
+  attempts: { score: number | null; total: number | null; submitted_at: string | null }[]
+}) {
   const { streak, activeDays, avgPct, cells } = useMemo(() => {
     const counts = new Map<string, number>()
     const submitted = attempts.filter(a => a.submitted_at)
@@ -115,7 +174,10 @@ function StudentActivityCard({ attempts }: { attempts: { score: number | null; t
 
     const withScore = submitted.filter(a => a.total)
     const avg = withScore.length
-      ? Math.round(withScore.reduce((acc, a) => acc + (Number(a.score) / Number(a.total)) * 100, 0) / withScore.length)
+      ? Math.round(
+          withScore.reduce((acc, a) => acc + (Number(a.score) / Number(a.total)) * 100, 0) /
+            withScore.length,
+        )
       : null
 
     const list: { key: string; count: number; label: string }[] = []
