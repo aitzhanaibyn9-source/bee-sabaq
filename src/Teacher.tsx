@@ -74,8 +74,65 @@ function fromCsv(text: string, day: string, title: string, subject: string) {
   }
 }
 
+function normalizeImportPayload(
+  raw: Row,
+  fallbackDay: string,
+  fallbackTitle: string,
+  fallbackSubject: string,
+): Row {
+  const variant = Array.isArray(raw?.exam_variants) ? raw.exam_variants[0] : raw
+  const base: Row = variant ? { ...variant } : {}
+
+  const title = base.title || fallbackTitle
+  const dayNum =
+    base.day != null ? Number(base.day) : fallbackDay ? Number(fallbackDay) : null
+
+  const normalizeQuestion = (q: Row, idx: number): Row => ({
+    ...q,
+    ord: q.ord ?? q.order ?? idx + 1,
+    options: q.options ?? { A: q.A, B: q.B, C: q.C, D: q.D },
+    needs_review: Boolean(q.needs_review),
+  })
+
+  if (base.sections && typeof base.sections === 'object') {
+    const sections: Record<string, Row[]> = {}
+    for (const [sec, list] of Object.entries(base.sections)) {
+      const arr = Array.isArray(list) ? list : []
+      sections[sec] = arr.map((q, i) => normalizeQuestion(q, i))
+    }
+    const limits =
+      Array.isArray(base.limits) && base.limits.length
+        ? base.limits
+        : base.duration_minutes
+          ? [Number(base.duration_minutes)]
+          : undefined
+
+    return {
+      ...base,
+      title,
+      ...(dayNum ? { day: dayNum } : {}),
+      ...(limits ? { limits } : {}),
+      sections,
+    }
+  }
+
+  const questions = (Array.isArray(base.questions) ? base.questions : []).map((q, i) =>
+    normalizeQuestion(q, i),
+  )
+
+  return {
+    ...base,
+    title,
+    subject: base.subject || fallbackSubject || 'math',
+    questions,
+  }
+}
+
 function ActivityCalendar({ attempts }: { attempts: Row[] }) {
-  const { activeDays, currentStreak, daySet } = useMemo(() => computeStreak(attempts), [attempts])
+  const { activeDays, currentStreak, daySet } = useMemo(
+    () => computeStreak(attempts),
+    [attempts],
+  )
 
   const cells = useMemo(() => {
     const countByDay = new Map<string, number>()
@@ -158,22 +215,26 @@ function Import({ done }: { done: () => void }) {
   const [saving, setSaving] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  let data: Row | undefined
+  let payload: Row | undefined
   let bad = ''
   if (file) {
     try {
-      data = file.name.endsWith('.csv')
+      const raw = file.name.endsWith('.csv')
         ? fromCsv(file.text, day, title || file.name, subject)
         : JSON.parse(file.text)
+      payload = normalizeImportPayload(raw, day, title || file.name, subject)
     } catch {
       bad = 'Файл не читается. Проверьте формат.'
     }
   }
-  const questions: Row[] = data
-    ? data.sections
-      ? (Object.values(data.sections).flat() as Row[])
-      : (data.questions ?? [])
+
+  const questions: Row[] = payload
+    ? payload.sections
+      ? (Object.values(payload.sections).flat() as Row[])
+      : (payload.questions ?? [])
     : []
+  const reviewCount = questions.filter(q => q.needs_review).length
+  const imageNotesCount = questions.filter(q => Boolean(q.image_note)).length
 
   async function handleFile(f?: File) {
     setMessage('')
@@ -182,8 +243,9 @@ function Import({ done }: { done: () => void }) {
   }
 
   async function save() {
+    if (!payload) return
     setSaving(true)
-    const { error } = await supabase.rpc('import_material', { p: data })
+    const { error } = await supabase.rpc('import_material', { p: payload })
     setSaving(false)
     if (error) return setMessage('Не импортировано: ' + error.message)
     setMessage('Вариант импортирован. Теперь назначьте его ученику.')
@@ -244,12 +306,19 @@ function Import({ done }: { done: () => void }) {
         <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{bad}</p>
       )}
 
-      {data && (
+      {payload && (
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-semibold text-slate-900">
-              {data.title}: вопросов {questions.length}
-            </p>
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                {payload.title}: вопросов {questions.length}
+              </p>
+              {(reviewCount > 0 || imageNotesCount > 0) && (
+                <p className="mt-0.5 text-xs text-amber-800">
+                  На проверке: {reviewCount} · Пометок с картинками: {imageNotesCount}
+                </p>
+              )}
+            </div>
             <button className={btnPrimary} disabled={saving} onClick={save}>
               {saving ? 'Импорт...' : 'Импортировать'}
             </button>
@@ -425,7 +494,8 @@ export default function Teacher() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
             <p className="text-xs font-medium text-slate-500">Опубликовано</p>
             <p className="mt-1 text-2xl font-extrabold text-slate-950">
-              {stats.publishedCount} <span className="text-sm font-normal text-slate-400">/ {materials.length}</span>
+              {stats.publishedCount}{' '}
+              <span className="text-sm font-normal text-slate-400">/ {materials.length}</span>
             </p>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
