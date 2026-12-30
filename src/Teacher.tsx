@@ -74,6 +74,54 @@ function fromCsv(text: string, day: string, title: string, subject: string) {
   }
 }
 
+function isDirectImageSrc(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const s = value.trim()
+  return (
+    s.startsWith('https://') ||
+    s.startsWith('http://') ||
+    s.startsWith('data:image/') ||
+    s.startsWith('blob:') ||
+    s.startsWith('/')
+  )
+}
+
+function extractInlineImage(q: Row): { src?: string; storagePath?: string } {
+  if (typeof q.image_data_url === 'string' && q.image_data_url.startsWith('data:image/')) {
+    return { src: q.image_data_url }
+  }
+  if (typeof q.image_url === 'string' && q.image_url.trim()) {
+    return { src: q.image_url.trim() }
+  }
+  if (typeof q.image_base64 === 'string' && q.image_base64.trim()) {
+    const raw = q.image_base64.trim()
+    if (raw.startsWith('data:image/')) return { src: raw }
+    const mime =
+      typeof q.image_mime === 'string' && q.image_mime.trim()
+        ? q.image_mime.trim()
+        : typeof q.image_type === 'string' && q.image_type.trim()
+          ? q.image_type.trim()
+          : 'image/png'
+    return { src: `data:${mime};base64,${raw}` }
+  }
+  if (q.image && typeof q.image === 'object') {
+    const nested = extractInlineImage(q.image)
+    if (nested.src || nested.storagePath) return nested
+  }
+  if (isDirectImageSrc(q.image)) {
+    return { src: q.image.trim() }
+  }
+  if (typeof q.image_path === 'string' && q.image_path.trim()) {
+    const p = q.image_path.trim()
+    if (isDirectImageSrc(p)) return { src: p }
+    return { storagePath: p }
+  }
+  if (typeof q.image === 'string' && q.image.trim()) {
+    return { storagePath: q.image.trim() }
+  }
+  return {}
+}
+
 function normalizeImportPayload(
   raw: Row,
   fallbackDay: string,
@@ -126,6 +174,66 @@ function normalizeImportPayload(
     subject: base.subject || fallbackSubject || 'math',
     questions,
   }
+}
+
+function ImportImagePreview({ question }: { question: Row }) {
+  const { src, storagePath } = useMemo(() => extractInlineImage(question), [question])
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(src ?? null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setFailed(false)
+    if (src) {
+      setResolvedUrl(src)
+      return
+    }
+    if (!storagePath) {
+      setResolvedUrl(null)
+      return
+    }
+    let active = true
+    setResolvedUrl(null)
+    supabase.storage
+      .from('question-images')
+      .createSignedUrl(storagePath, 7200)
+      .then(({ data }) => {
+        if (!active) return
+        if (data?.signedUrl) {
+          setResolvedUrl(data.signedUrl)
+        } else {
+          const pub = supabase.storage.from('question-images').getPublicUrl(storagePath)
+          setResolvedUrl(pub.data?.publicUrl || null)
+        }
+      })
+      .catch(() => {
+        if (active) setResolvedUrl(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [src, storagePath])
+
+  if (!resolvedUrl && !storagePath) return null
+
+  return (
+    <div className="mt-2">
+      {resolvedUrl && !failed ? (
+        <img
+          src={resolvedUrl}
+          alt={`Рисунок к вопросу ${question.ord ?? ''}`}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="max-h-56 max-w-full rounded-lg border border-slate-200 bg-white object-contain p-1.5"
+        />
+      ) : (
+        <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-500">
+          {storagePath
+            ? `Не удалось загрузить превью из хранилища: ${storagePath}`
+            : 'Не удалось отобразить картинку из JSON'}
+        </p>
+      )}
+    </div>
+  )
 }
 
 function ActivityCalendar({ attempts }: { attempts: Row[] }) {
@@ -234,6 +342,10 @@ function Import({ done }: { done: () => void }) {
       : (payload.questions ?? [])
     : []
   const reviewCount = questions.filter(q => q.needs_review).length
+  const imagesCount = questions.filter(q => {
+    const img = extractInlineImage(q)
+    return Boolean(img.src || img.storagePath)
+  }).length
   const imageNotesCount = questions.filter(q => Boolean(q.image_note)).length
 
   async function handleFile(f?: File) {
@@ -313,9 +425,10 @@ function Import({ done }: { done: () => void }) {
               <p className="text-sm font-semibold text-slate-900">
                 {payload.title}: вопросов {questions.length}
               </p>
-              {(reviewCount > 0 || imageNotesCount > 0) && (
+              {(imagesCount > 0 || reviewCount > 0 || imageNotesCount > 0) && (
                 <p className="mt-0.5 text-xs text-amber-800">
-                  На проверке: {reviewCount} · Пометок с картинками: {imageNotesCount}
+                  Картинок: {imagesCount} · На проверке: {reviewCount} · Заметок о картинках:{' '}
+                  {imageNotesCount}
                 </p>
               )}
             </div>
@@ -323,10 +436,25 @@ function Import({ done }: { done: () => void }) {
               {saving ? 'Импорт...' : 'Импортировать'}
             </button>
           </div>
-          <ol className="my-3 max-h-56 list-decimal space-y-1 overflow-auto pl-6 text-sm text-slate-700">
+          <ol className="my-3 max-h-96 list-decimal space-y-2 overflow-auto pl-6 text-sm text-slate-700">
             {questions.map((q, i) => (
-              <li key={i}>
-                {q.question} <b className="text-slate-950">({q.correct_answer})</b>
+              <li key={i} className="rounded-lg border border-slate-200/70 bg-white/70 p-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span>
+                    {q.question} <b className="text-slate-950">({q.correct_answer})</b>
+                  </span>
+                  {q.needs_review && (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                      Проверка
+                    </span>
+                  )}
+                </div>
+                <ImportImagePreview question={q} />
+                {q.image_note && (
+                  <p className="mt-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                    {q.image_note}
+                  </p>
+                )}
               </li>
             ))}
           </ol>
