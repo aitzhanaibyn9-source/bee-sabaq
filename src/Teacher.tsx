@@ -20,6 +20,9 @@ const btnPrimary =
 const btnGhost =
   'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50'
 
+const btnDanger =
+  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50'
+
 function toDayKey(dateInput?: string | null) {
   if (!dateInput) return null
   const d = new Date(dateInput)
@@ -479,6 +482,7 @@ export default function Teacher() {
   const [search, setSearch] = useState('')
   const [onlySubmitted, setOnlySubmitted] = useState(false)
   const [error, setError] = useState('')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     const [m, s, a, r] = await Promise.all([
@@ -512,6 +516,30 @@ export default function Teacher() {
     const { error } = await request
     await load()
     if (error) setError(error.message)
+  }
+
+  async function deleteMaterial(material: Row) {
+    const ok = window.confirm(
+      `Удалить вариант «${material.title}»? Связанные назначения, вопросы и попытки также могут быть удалены.`,
+    )
+    if (!ok) return
+
+    setDeletingId(material.id)
+    setError('')
+    const { error: delError } = await supabase
+      .from('materials')
+      .delete()
+      .eq('id', material.id)
+
+    if (delError) {
+      setDeletingId(null)
+      setError(`Не удалось удалить вариант: ${delError.message}`)
+      return
+    }
+
+    setMaterials(prev => prev.filter(item => item.id !== material.id))
+    setDeletingId(null)
+    await load()
   }
 
   const name = (p: Row) => p?.full_name || 'Ученик ' + (p?.id?.slice(0, 4) ?? '')
@@ -619,247 +647,4 @@ export default function Teacher() {
             <p className="text-xs font-medium text-slate-500">Учеников</p>
             <p className="mt-1 text-2xl font-extrabold text-slate-950">{students.length}</p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <p className="text-xs font-medium text-slate-500">Опубликовано</p>
-            <p className="mt-1 text-2xl font-extrabold text-slate-950">
-              {stats.publishedCount}{' '}
-              <span className="text-sm font-normal text-slate-400">/ {materials.length}</span>
-            </p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <p className="text-xs font-medium text-slate-500">Средний результат</p>
-            <p className="mt-1 text-2xl font-extrabold text-slate-950">
-              {stats.avgPct === null ? '—' : `${stats.avgPct}%`}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTab('review')}
-            className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left shadow-xs transition hover:bg-amber-100/70"
-          >
-            <p className="text-xs font-semibold text-amber-900">Требуют проверки</p>
-            <p className="mt-1 text-2xl font-extrabold text-amber-950">{review.length}</p>
-          </button>
-        </section>
-
-        {tab === 'overview' && (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="space-y-5 lg:col-span-5">
-              <ActivityCalendar attempts={attempts} />
-              <Import done={load} />
-            </div>
-
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">Результаты попыток</h2>
-                  <p className="text-xs text-slate-500">Прогресс учеников по вариантам</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    className={`${field} w-44`}
-                    placeholder="Поиск..."
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                  />
-                  <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
-                    <input
-                      type="checkbox"
-                      className="rounded accent-amber-500"
-                      checked={onlySubmitted}
-                      onChange={e => setOnlySubmitted(e.target.checked)}
-                    />
-                    Только сданные
-                  </label>
-                </div>
-              </div>
-
-              {filteredAttempts.length === 0 ? (
-                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
-                  Пока нет попыток по выбранному фильтру.
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {filteredAttempts.map(a => {
-                    const done = Boolean(a.submitted_at)
-                    const total = Number(a.total) || 0
-                    const pct = done && total ? Math.round((Number(a.score) / total) * 100) : 0
-                    const barColor =
-                      pct >= 80 ? 'bg-emerald-500' : pct >= 50 ? 'bg-amber-400' : 'bg-rose-400'
-
-                    return (
-                      <div key={a.id} className="py-3">
-                        <div className="flex items-center justify-between gap-2 text-sm">
-                          <div className="min-w-0">
-                            <span className="font-semibold text-slate-900">
-                              {name(a.profiles)}
-                            </span>
-                            <span className="mx-2 text-slate-300">•</span>
-                            <span className="text-slate-600">{a.materials?.title}</span>
-                          </div>
-                          <span
-                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              done
-                                ? 'bg-slate-100 text-slate-800'
-                                : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
-                            }`}
-                          >
-                            {done ? `${a.score} из ${a.total} (${pct}%)` : 'ещё не сдано'}
-                          </span>
-                        </div>
-                        {done && (
-                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                            <div
-                              className={`h-full rounded-full transition-all ${barColor}`}
-                              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {tab === 'materials' && (
-          <div className="space-y-5">
-            <Import done={load} />
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <h2 className="mb-3 text-base font-bold text-slate-900">Варианты и назначения</h2>
-              <div className="divide-y divide-slate-100">
-                {materials.map(m => (
-                  <div key={m.id} className="space-y-2.5 py-3.5">
-                    <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-900">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded accent-amber-500"
-                        checked={m.published}
-                        onChange={e =>
-                          run(
-                            supabase
-                              .from('materials')
-                              .update({ published: e.target.checked })
-                              .eq('id', m.id),
-                          )
-                        }
-                      />
-                      <span>{m.title}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          m.published
-                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {m.published ? 'Опубликован' : 'Черновик'}
-                      </span>
-                    </label>
-                    <div className="flex flex-wrap gap-3 pl-6 text-sm text-slate-700">
-                      {students.map(s => (
-                        <label key={s.id} className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            className="rounded accent-amber-500"
-                            checked={m.assignments.some((a: Row) => a.student_id === s.id)}
-                            onChange={e =>
-                              run(
-                                e.target.checked
-                                  ? supabase
-                                      .from('assignments')
-                                      .insert({ material_id: m.id, student_id: s.id })
-                                  : supabase
-                                      .from('assignments')
-                                      .delete()
-                                      .match({ material_id: m.id, student_id: s.id }),
-                              )
-                            }
-                          />
-                          {name(s)}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        )}
-
-        {tab === 'users' && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <Users done={load} />
-          </section>
-        )}
-
-        {tab === 'review' && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="mb-3 text-base font-bold text-slate-900">
-              Требуют проверки: {review.length}
-            </h2>
-            {review.length === 0 ? (
-              <p className="rounded-xl bg-emerald-50/70 p-6 text-center text-sm font-medium text-emerald-800">
-                Все вопросы проверены 🎉
-              </p>
-            ) : (
-              <div className="space-y-4">
-                {review.map(r => (
-                  <div
-                    key={r.question_id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-4"
-                  >
-                    <p className="font-semibold text-slate-900">{r.questions.question}</p>
-                    <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {['A', 'B', 'C', 'D'].map(l => (
-                        <div
-                          key={l}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
-                        >
-                          <b className="text-slate-950">{l})</b> {r.questions.options[l]}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <select
-                        className={field}
-                        value={r.correct_answer}
-                        onChange={e =>
-                          run(
-                            supabase
-                              .from('answer_keys')
-                              .update({ correct_answer: e.target.value })
-                              .eq('question_id', r.question_id),
-                          )
-                        }
-                      >
-                        {['A', 'B', 'C', 'D'].map(l => (
-                          <option key={l}>{l}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className={btnPrimary}
-                        onClick={() =>
-                          run(
-                            supabase
-                              .from('answer_keys')
-                              .update({ needs_review: false, answer_source: 'teacher' })
-                              .eq('question_id', r.question_id),
-                          )
-                        }
-                      >
-                        Проверено
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-      </main>
-    </div>
-  )
-}
+          <div className="rounded-2xl border border-slate-20
