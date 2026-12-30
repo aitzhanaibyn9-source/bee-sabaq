@@ -1,24 +1,152 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Papa from 'papaparse'
 import { supabase } from './supabase'
 import Users from './Users'
 
 type Row = Record<string, any>
+type Tab = 'overview' | 'materials' | 'users' | 'review'
+
 const SECTIONS: Record<string, string[]> = {
   '1': ['math', 'quantitative', 'natural_science'],
   '2': ['russian', 'kazakh', 'english'],
 }
-const field = 'border rounded-lg p-2 bg-white'
+
+const field =
+  'rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs transition focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30'
+
+const btnPrimary =
+  'inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-sm font-semibold text-slate-950 shadow-xs transition hover:bg-amber-500 active:scale-[0.99] disabled:opacity-50'
+
+const btnGhost =
+  'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50'
+
+function toDayKey(dateInput?: string | null) {
+  if (!dateInput) return null
+  const d = new Date(dateInput)
+  if (Number.isNaN(d.getTime())) return null
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function computeStreak(attempts: Row[]) {
+  const days = new Set<string>()
+  for (const a of attempts) {
+    const key = toDayKey(a.submitted_at || a.started_at)
+    if (key) days.add(key)
+  }
+  let current = 0
+  const cursor = new Date()
+  cursor.setHours(0, 0, 0, 0)
+
+  const todayKey = toDayKey(cursor.toISOString())
+  if (todayKey && !days.has(todayKey)) {
+    cursor.setDate(cursor.getDate() - 1)
+  }
+  while (true) {
+    const key = toDayKey(cursor.toISOString())
+    if (key && days.has(key)) {
+      current += 1
+      cursor.setDate(cursor.getDate() - 1)
+    } else {
+      break
+    }
+  }
+  return { activeDays: days.size, currentStreak: current, daySet: days }
+}
 
 function fromCsv(text: string, day: string, title: string, subject: string) {
   const { data } = Papa.parse<Row>(text, { header: true, skipEmptyLines: true })
   const rows = data.map(r => ({
-    ...r, order: r.order ? Number(r.order) : null,
+    ...r,
+    order: r.order ? Number(r.order) : null,
     options: { A: r.A, B: r.B, C: r.C, D: r.D },
     needs_review: String(r.needs_review).toLowerCase() === 'true',
   }))
   if (!day) return { title, subject, questions: rows }
-  return { title, day: Number(day), sections: Object.fromEntries(SECTIONS[day].map(s => [s, rows.filter((r: Row) => r.section === s)])) }
+  return {
+    title,
+    day: Number(day),
+    sections: Object.fromEntries(
+      SECTIONS[day].map(s => [s, rows.filter((r: Row) => r.section === s)]),
+    ),
+  }
+}
+
+function ActivityCalendar({ attempts }: { attempts: Row[] }) {
+  const { activeDays, currentStreak, daySet } = useMemo(() => computeStreak(attempts), [attempts])
+
+  const cells = useMemo(() => {
+    const countByDay = new Map<string, number>()
+    for (const a of attempts) {
+      const key = toDayKey(a.submitted_at || a.started_at)
+      if (key) countByDay.set(key, (countByDay.get(key) ?? 0) + 1)
+    }
+    const list: { key: string; label: string; count: number }[] = []
+    const now = new Date()
+    now.setHours(0, 0, 0, 0)
+    for (let i = 41; i >= 0; i--) {
+      const d = new Date(now)
+      d.setDate(now.getDate() - i)
+      const key = toDayKey(d.toISOString())!
+      const count = countByDay.get(key) ?? 0
+      list.push({
+        key,
+        label: d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
+        count,
+      })
+    }
+    return list
+  }, [attempts])
+
+  const tone = (count: number) => {
+    if (count === 0) return 'bg-slate-100 border-slate-200/70'
+    if (count === 1) return 'bg-amber-200 border-amber-300'
+    if (count === 2) return 'bg-amber-400 border-amber-500'
+    return 'bg-emerald-500 border-emerald-600'
+  }
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Календарь активности</h2>
+          <p className="text-xs text-slate-500">Последние 6 недель по попыткам учеников</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
+            <span>🔥</span> Серия: {currentStreak} дн.
+          </span>
+          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+            Дней: {activeDays}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1.5 sm:grid-cols-14">
+        {cells.map(c => (
+          <div
+            key={c.key}
+            title={`${c.label}: попыток ${c.count}`}
+            className={`h-7 rounded-lg border transition hover:scale-105 ${tone(c.count)}`}
+          />
+        ))}
+      </div>
+
+      <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500">
+        <span>{daySet.size ? 'Активность синхронизирована' : 'Пока нет сданных попыток'}</span>
+        <div className="flex items-center gap-1">
+          <span>Меньше</span>
+          <span className="h-3 w-3 rounded-xs border border-slate-200 bg-slate-100" />
+          <span className="h-3 w-3 rounded-xs border border-amber-300 bg-amber-200" />
+          <span className="h-3 w-3 rounded-xs border border-amber-500 bg-amber-400" />
+          <span className="h-3 w-3 rounded-xs border border-emerald-600 bg-emerald-500" />
+          <span>Больше</span>
+        </div>
+      </div>
+    </section>
+  )
 }
 
 function Import({ done }: { done: () => void }) {
@@ -27,137 +155,513 @@ function Import({ done }: { done: () => void }) {
   const [subject, setSubject] = useState('math')
   const [file, setFile] = useState<{ name: string; text: string }>()
   const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   let data: Row | undefined
   let bad = ''
-  if (file) try {
-    data = file.name.endsWith('.csv') ? fromCsv(file.text, day, title || file.name, subject) : JSON.parse(file.text)
-  } catch { bad = 'Файл не читается. Проверьте формат.' }
-  const questions: Row[] = data ? (data.sections ? Object.values(data.sections).flat() as Row[] : data.questions ?? []) : []
+  if (file) {
+    try {
+      data = file.name.endsWith('.csv')
+        ? fromCsv(file.text, day, title || file.name, subject)
+        : JSON.parse(file.text)
+    } catch {
+      bad = 'Файл не читается. Проверьте формат.'
+    }
+  }
+  const questions: Row[] = data
+    ? data.sections
+      ? (Object.values(data.sections).flat() as Row[])
+      : (data.questions ?? [])
+    : []
+
+  async function handleFile(f?: File) {
+    setMessage('')
+    if (!f) return
+    setFile({ name: f.name.toLowerCase(), text: await f.text() })
+  }
 
   async function save() {
+    setSaving(true)
     const { error } = await supabase.rpc('import_material', { p: data })
+    setSaving(false)
     if (error) return setMessage('Не импортировано: ' + error.message)
     setMessage('Вариант импортирован. Теперь назначьте его ученику.')
     setFile(undefined)
+    if (inputRef.current) inputRef.current.value = ''
     done()
   }
 
   return (
-    <section className="bg-white border rounded-lg p-4 mb-4">
-      <h2 className="font-bold mb-2">Импорт варианта</h2>
-      <p className="text-sm mb-2">Для CSV заполните поля ниже. В JSON всё это уже внутри файла.</p>
-      <div className="flex flex-wrap gap-2">
-        <select className={field} value={day} onChange={e => setDay(e.target.value)}>
-          <option value="">Практика</option><option value="1">Экзамен, день 1</option><option value="2">Экзамен, день 2</option>
-        </select>
-        <input className={field} placeholder="Название" value={title} onChange={e => setTitle(e.target.value)} />
-        {!day && <input className={field} placeholder="Предмет" value={subject} onChange={e => setSubject(e.target.value)} />}
-        <input type="file" accept=".json,.csv" onChange={async e => {
-          const f = e.target.files?.[0]
-          setMessage('')
-          if (f) setFile({ name: f.name.toLowerCase(), text: await f.text() })
-        }} />
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Импорт варианта</h2>
+          <p className="text-xs text-slate-500">
+            Для CSV заполните поля ниже. В JSON параметры уже внутри файла.
+          </p>
+        </div>
+        {file && (
+          <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+            {file.name}
+          </span>
+        )}
       </div>
-      {bad && <p className="text-red-700">{bad}</p>}
-      {data && <>
-        <p className="mt-3 font-semibold">{data.title}: вопросов {questions.length}</p>
-        <ol className="max-h-64 overflow-auto list-decimal pl-6 text-sm my-2">
-          {questions.map((q, i) => <li key={i}>{q.question} <b>({q.correct_answer})</b></li>)}
-        </ol>
-        <button className="btn" onClick={save}>Импортировать</button>
-      </>}
-      {message && <p className="mt-2">{message}</p>}
+
+      <div className="flex flex-wrap items-center gap-2.5">
+        <select className={field} value={day} onChange={e => setDay(e.target.value)}>
+          <option value="">Практика</option>
+          <option value="1">Экзамен, день 1</option>
+          <option value="2">Экзамен, день 2</option>
+        </select>
+        <input
+          className={field}
+          placeholder="Название"
+          value={title}
+          onChange={e => setTitle(e.target.value)}
+        />
+        {!day && (
+          <input
+            className={field}
+            placeholder="Предмет"
+            value={subject}
+            onChange={e => setSubject(e.target.value)}
+          />
+        )}
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".json,.csv"
+          className="hidden"
+          onChange={e => handleFile(e.target.files?.[0])}
+        />
+        <button type="button" className={btnGhost} onClick={() => inputRef.current?.click()}>
+          Выбрать CSV / JSON
+        </button>
+      </div>
+
+      {bad && (
+        <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{bad}</p>
+      )}
+
+      {data && (
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-slate-900">
+              {data.title}: вопросов {questions.length}
+            </p>
+            <button className={btnPrimary} disabled={saving} onClick={save}>
+              {saving ? 'Импорт...' : 'Импортировать'}
+            </button>
+          </div>
+          <ol className="my-3 max-h-56 list-decimal space-y-1 overflow-auto pl-6 text-sm text-slate-700">
+            {questions.map((q, i) => (
+              <li key={i}>
+                {q.question} <b className="text-slate-950">({q.correct_answer})</b>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {message && (
+        <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
+          {message}
+        </p>
+      )}
     </section>
   )
 }
 
 export default function Teacher() {
+  const [tab, setTab] = useState<Tab>('overview')
   const [materials, setMaterials] = useState<Row[]>([])
   const [students, setStudents] = useState<Row[]>([])
   const [attempts, setAttempts] = useState<Row[]>([])
   const [review, setReview] = useState<Row[]>([])
+  const [search, setSearch] = useState('')
+  const [onlySubmitted, setOnlySubmitted] = useState(false)
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
     const [m, s, a, r] = await Promise.all([
-      supabase.from('materials').select('id,title,published,assignments(student_id)').order('created_at'),
+      supabase
+        .from('materials')
+        .select('id,title,published,assignments(student_id)')
+        .order('created_at'),
       supabase.from('profiles').select('id,full_name').eq('role', 'student'),
-      supabase.from('attempts').select('id,score,total,submitted_at,profiles(id,full_name),materials(title)').order('started_at', { ascending: false }),
-      supabase.from('answer_keys').select('question_id,correct_answer,questions(question,options)').eq('needs_review', true),
+      supabase
+        .from('attempts')
+        .select('id,score,total,submitted_at,started_at,profiles(id,full_name),materials(title)')
+        .order('started_at', { ascending: false }),
+      supabase
+        .from('answer_keys')
+        .select('question_id,correct_answer,questions(question,options)')
+        .eq('needs_review', true),
     ])
     const failed = m.error || s.error || a.error || r.error
     setError(failed ? failed.message : '')
-    setMaterials(m.data ?? []); setStudents(s.data ?? []); setAttempts(a.data ?? []); setReview(r.data ?? [])
+    setMaterials(m.data ?? [])
+    setStudents(s.data ?? [])
+    setAttempts(a.data ?? [])
+    setReview(r.data ?? [])
   }, [])
-  useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   async function run(request: PromiseLike<{ error: { message: string } | null }>) {
     const { error } = await request
     await load()
     if (error) setError(error.message)
   }
-  const name = (p: Row) => p.full_name || 'Ученик ' + p.id.slice(0, 4)
+
+  const name = (p: Row) => p?.full_name || 'Ученик ' + (p?.id?.slice(0, 4) ?? '')
+
+  const stats = useMemo(() => {
+    const publishedCount = materials.filter(m => m.published).length
+    const submitted = attempts.filter(a => a.submitted_at && a.total)
+    const avgPct = submitted.length
+      ? Math.round(
+          submitted.reduce((acc, a) => acc + (Number(a.score) / Number(a.total)) * 100, 0) /
+            submitted.length,
+        )
+      : null
+    return { publishedCount, avgPct }
+  }, [materials, attempts])
+
+  const filteredAttempts = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return attempts.filter(a => {
+      if (onlySubmitted && !a.submitted_at) return false
+      if (!q) return true
+      return (
+        name(a.profiles).toLowerCase().includes(q) ||
+        String(a.materials?.title ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [attempts, search, onlySubmitted])
+
+  const tabs: { id: Tab; label: string; badge?: number }[] = [
+    { id: 'overview', label: 'Обзор' },
+    { id: 'materials', label: 'Варианты', badge: materials.length },
+    { id: 'users', label: 'Ученики и родители', badge: students.length },
+    { id: 'review', label: 'Проверка', badge: review.length },
+  ]
 
   return (
-    <main className="max-w-3xl mx-auto p-4">
-      <header className="flex justify-between mb-4">
-        <h1 className="text-2xl font-bold">Кабинет учителя</h1>
-        <button className="underline" onClick={() => supabase.auth.signOut()}>Выйти</button>
-      </header>
-      {error && <p className="text-red-700 mb-2">{error}</p>}
-      <Import done={load} />
-      <Users done={load} />
-
-      <section className="bg-white border rounded-lg p-4 mb-4">
-        <h2 className="font-bold mb-2">Варианты и назначения</h2>
-        {materials.map(m => (
-          <div key={m.id} className="border-t py-2">
-            <label className="flex gap-2 font-semibold">
-              <input type="checkbox" checked={m.published}
-                onChange={e => run(supabase.from('materials').update({ published: e.target.checked }).eq('id', m.id))} />
-              {m.title} (галочка: опубликован)
-            </label>
-            <div className="flex flex-wrap gap-4 pl-6 text-sm">
-              {students.map(s => (
-                <label key={s.id} className="flex gap-1">
-                  <input type="checkbox" checked={m.assignments.some((a: Row) => a.student_id === s.id)}
-                    onChange={e => run(e.target.checked
-                      ? supabase.from('assignments').insert({ material_id: m.id, student_id: s.id })
-                      : supabase.from('assignments').delete().match({ material_id: m.id, student_id: s.id }))} />
-                  {name(s)}
-                </label>
-              ))}
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400 text-lg font-black text-slate-950 shadow-xs">
+              🐝
+            </div>
+            <div>
+              <h1 className="text-lg font-extrabold tracking-tight text-slate-950">
+                bee-sabaq · Кабинет учителя
+              </h1>
+              <p className="text-xs text-slate-500">Подготовка к НИШ · контроль и варианты</p>
             </div>
           </div>
-        ))}
-      </section>
 
-      <section className="bg-white border rounded-lg p-4 mb-4">
-        <h2 className="font-bold mb-2">Результаты</h2>
-        {attempts.length === 0 && <p>Пока никто не начинал.</p>}
-        {attempts.map(a => (
-          <p key={a.id} className="border-t py-1">
-            {name(a.profiles)}, {a.materials.title}: {a.submitted_at ? `${a.score} из ${a.total}` : 'ещё не сдано'}
-          </p>
-        ))}
-      </section>
-
-      <section className="bg-white border rounded-lg p-4">
-        <h2 className="font-bold mb-2">Требуют проверки: {review.length}</h2>
-        {review.map(r => (
-          <div key={r.question_id} className="border-t py-2">
-            <p>{r.questions.question}</p>
-            {['A', 'B', 'C', 'D'].map(l => <p key={l} className="text-sm">{l}) {r.questions.options[l]}</p>)}
-            <select className={field} value={r.correct_answer}
-              onChange={e => run(supabase.from('answer_keys').update({ correct_answer: e.target.value }).eq('question_id', r.question_id))}>
-              {['A', 'B', 'C', 'D'].map(l => <option key={l}>{l}</option>)}
-            </select>
-            <button className="btn ml-2" onClick={() => run(supabase.from('answer_keys')
-              .update({ needs_review: false, answer_source: 'teacher' }).eq('question_id', r.question_id))}>Проверено</button>
+          <div className="flex items-center gap-2">
+            <button type="button" className={btnGhost} onClick={load}>
+              Обновить
+            </button>
+            <button type="button" className={btnGhost} onClick={() => supabase.auth.signOut()}>
+              Выйти
+            </button>
           </div>
-        ))}
-      </section>
-    </main>
+        </div>
+
+        <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2.5">
+          {tabs.map(t => {
+            const active = tab === t.id
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-semibold transition ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {t.label}
+                {typeof t.badge === 'number' && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs ${
+                      active
+                        ? 'bg-amber-400 text-slate-950'
+                        : t.id === 'review' && t.badge > 0
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6">
+        {error && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+            {error}
+          </div>
+        )}
+
+        <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p className="text-xs font-medium text-slate-500">Учеников</p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-950">{students.length}</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p className="text-xs font-medium text-slate-500">Опубликовано</p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-950">
+              {stats.publishedCount} <span className="text-sm font-normal text-slate-400">/ {materials.length}</span>
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p className="text-xs font-medium text-slate-500">Средний результат</p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-950">
+              {stats.avgPct === null ? '—' : `${stats.avgPct}%`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('review')}
+            className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left shadow-xs transition hover:bg-amber-100/70"
+          >
+            <p className="text-xs font-semibold text-amber-900">Требуют проверки</p>
+            <p className="mt-1 text-2xl font-extrabold text-amber-950">{review.length}</p>
+          </button>
+        </section>
+
+        {tab === 'overview' && (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="space-y-5 lg:col-span-5">
+              <ActivityCalendar attempts={attempts} />
+              <Import done={load} />
+            </div>
+
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Результаты попыток</h2>
+                  <p className="text-xs text-slate-500">Прогресс учеников по вариантам</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    className={`${field} w-44`}
+                    placeholder="Поиск..."
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                  />
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                    <input
+                      type="checkbox"
+                      className="rounded accent-amber-500"
+                      checked={onlySubmitted}
+                      onChange={e => setOnlySubmitted(e.target.checked)}
+                    />
+                    Только сданные
+                  </label>
+                </div>
+              </div>
+
+              {filteredAttempts.length === 0 ? (
+                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  Пока нет попыток по выбранному фильтру.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredAttempts.map(a => {
+                    const done = Boolean(a.submitted_at)
+                    const total = Number(a.total) || 0
+                    const pct = done && total ? Math.round((Number(a.score) / total) * 100) : 0
+                    const barColor =
+                      pct >= 80 ? 'bg-emerald-500' : pct >= 50 ? 'bg-amber-400' : 'bg-rose-400'
+
+                    return (
+                      <div key={a.id} className="py-3">
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-900">
+                              {name(a.profiles)}
+                            </span>
+                            <span className="mx-2 text-slate-300">•</span>
+                            <span className="text-slate-600">{a.materials?.title}</span>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              done
+                                ? 'bg-slate-100 text-slate-800'
+                                : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                            }`}
+                          >
+                            {done ? `${a.score} из ${a.total} (${pct}%)` : 'ещё не сдано'}
+                          </span>
+                        </div>
+                        {done && (
+                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full rounded-full transition-all ${barColor}`}
+                              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {tab === 'materials' && (
+          <div className="space-y-5">
+            <Import done={load} />
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <h2 className="mb-3 text-base font-bold text-slate-900">Варианты и назначения</h2>
+              <div className="divide-y divide-slate-100">
+                {materials.map(m => (
+                  <div key={m.id} className="space-y-2.5 py-3.5">
+                    <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-900">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded accent-amber-500"
+                        checked={m.published}
+                        onChange={e =>
+                          run(
+                            supabase
+                              .from('materials')
+                              .update({ published: e.target.checked })
+                              .eq('id', m.id),
+                          )
+                        }
+                      />
+                      <span>{m.title}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          m.published
+                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {m.published ? 'Опубликован' : 'Черновик'}
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap gap-3 pl-6 text-sm text-slate-700">
+                      {students.map(s => (
+                        <label key={s.id} className="flex cursor-pointer items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            className="rounded accent-amber-500"
+                            checked={m.assignments.some((a: Row) => a.student_id === s.id)}
+                            onChange={e =>
+                              run(
+                                e.target.checked
+                                  ? supabase
+                                      .from('assignments')
+                                      .insert({ material_id: m.id, student_id: s.id })
+                                  : supabase
+                                      .from('assignments')
+                                      .delete()
+                                      .match({ material_id: m.id, student_id: s.id }),
+                              )
+                            }
+                          />
+                          {name(s)}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {tab === 'users' && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <Users done={load} />
+          </section>
+        )}
+
+        {tab === 'review' && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-3 text-base font-bold text-slate-900">
+              Требуют проверки: {review.length}
+            </h2>
+            {review.length === 0 ? (
+              <p className="rounded-xl bg-emerald-50/70 p-6 text-center text-sm font-medium text-emerald-800">
+                Все вопросы проверены 🎉
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {review.map(r => (
+                  <div
+                    key={r.question_id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-4"
+                  >
+                    <p className="font-semibold text-slate-900">{r.questions.question}</p>
+                    <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {['A', 'B', 'C', 'D'].map(l => (
+                        <div
+                          key={l}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
+                        >
+                          <b className="text-slate-950">{l})</b> {r.questions.options[l]}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <select
+                        className={field}
+                        value={r.correct_answer}
+                        onChange={e =>
+                          run(
+                            supabase
+                              .from('answer_keys')
+                              .update({ correct_answer: e.target.value })
+                              .eq('question_id', r.question_id),
+                          )
+                        }
+                      >
+                        {['A', 'B', 'C', 'D'].map(l => (
+                          <option key={l}>{l}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className={btnPrimary}
+                        onClick={() =>
+                          run(
+                            supabase
+                              .from('answer_keys')
+                              .update({ needs_review: false, answer_source: 'teacher' })
+                              .eq('question_id', r.question_id),
+                          )
+                        }
+                      >
+                        Проверено
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
   )
 }
