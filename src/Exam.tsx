@@ -50,12 +50,36 @@ function Tex({ text }: { text: string }) {
 
 function Picture({ path }: { path: string }) {
   const [url, setUrl] = useState('')
+
   useEffect(() => {
+    let active = true
+    const trimmed = path.trim()
+
+    if (
+      trimmed.startsWith('data:image/') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('/')
+    ) {
+      setUrl(trimmed)
+      return () => {
+        active = false
+      }
+    }
+
+    const normalized = trimmed.replace(/^\/+/, '')
     supabase.storage
       .from('question-images')
-      .createSignedUrl(path, 7200)
-      .then(({ data }) => setUrl(data?.signedUrl ?? ''))
+      .createSignedUrl(normalized, 7200)
+      .then(({ data }) => {
+        if (active) setUrl(data?.signedUrl ?? '')
+      })
+
+    return () => {
+      active = false
+    }
   }, [path])
+
   return url ? (
     <img
       src={url}
